@@ -1,0 +1,19 @@
+[package]
+name = "net-cat"
+version = "0.1.0"
+edition = "2024"
+description = "Minimal hand-rolled HTTP/1.1 client over std::net::TcpStream. Plain HTTP only in v0 (no TLS); used to give web-api-cat's fetch a concrete backend. No external HTTP crate; all parsing and framing are local. No mut beyond the FFI carve-out for TcpStream::read_to_end. Sixth sub-crate of a Servo-replacement webview runtime targeting Tauri."
+license = "MIT OR Apache-2.0"
+keywords = ["http", "fetch", "client", "minimal", "type-driven"]
+categories = ["network-programming", "web-programming::http-client"]
+
+[dependencies]
+
+[dev-dependencies]
+proptest = "1"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+needless_pass_by_value = "warn"
+manual_map = "warn"
