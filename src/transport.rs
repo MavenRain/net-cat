@@ -15,28 +15,48 @@ use crate::url::Url;
 
 /// Execute `request` over a fresh TCP connection.
 ///
+/// `http://` URLs go over the v0 plain-TCP path; `https://` URLs
+/// go over rustls when the `tls` feature is enabled, and otherwise
+/// produce [`Error::UnsupportedScheme`].
+///
 /// # Errors
 ///
-/// Returns [`Error::UnsupportedScheme`] for non-`http` URLs and
-/// [`Error::Io`] for connection / read / write failures.
+/// Returns [`Error::UnsupportedScheme`] for non-`http`/`https`
+/// URLs (or `https://` without the `tls` feature),
+/// [`Error::Io`] for TCP connection / read / write failures,
+/// and [`Error::Tls`] for handshake / read / write failures from
+/// rustls (with the `tls` feature).
 pub fn exchange(request: &Request) -> Result<Response, Error> {
     let url = request.url();
-    if url.scheme() == "http" {
-        let raw = transmit(request, url)?;
-        parse_response(&raw)
-    } else {
-        Err(Error::UnsupportedScheme {
+    let raw = match url.scheme() {
+        "http" => transmit_plain(request, url),
+        "https" => transmit_https(request, url),
+        _other => Err(Error::UnsupportedScheme {
             scheme: url.scheme().to_owned(),
-        })
-    }
+        }),
+    }?;
+    parse_response(&raw)
 }
 
-fn transmit(request: &Request, url: &Url) -> Result<Vec<u8>, Error> {
+fn transmit_plain(request: &Request, url: &Url) -> Result<Vec<u8>, Error> {
     let address = format!("{}:{}", url.host(), url.port());
     let stream = TcpStream::connect(address)?;
     let wire = build_wire_request(request, url);
     write_all(&stream, &wire)?;
     read_to_end(stream)
+}
+
+#[cfg(feature = "tls")]
+fn transmit_https(request: &Request, url: &Url) -> Result<Vec<u8>, Error> {
+    let wire = build_wire_request(request, url);
+    crate::tls::exchange_https(url.host(), url.port(), &wire)
+}
+
+#[cfg(not(feature = "tls"))]
+fn transmit_https(_request: &Request, _url: &Url) -> Result<Vec<u8>, Error> {
+    Err(Error::UnsupportedScheme {
+        scheme: "https".to_owned(),
+    })
 }
 
 fn build_wire_request(request: &Request, url: &Url) -> Vec<u8> {
@@ -165,6 +185,56 @@ fn parse_header(line: &str) -> Result<(String, String), Error> {
 mod tests {
     use super::*;
     use crate::error::Error;
+    use crate::method::Method;
+    use crate::request::Request as HttpRequest;
+    use crate::url::Url as HttpUrl;
+
+    #[cfg(not(feature = "tls"))]
+    #[test]
+    fn https_without_tls_feature_is_unsupported() -> Result<(), Error> {
+        // Offline-safe: the scheme check inside `transmit_https`
+        // returns before any socket work happens when the `tls`
+        // feature is absent.
+        let url = HttpUrl::parse("https://example.com/")?;
+        let request = HttpRequest::new(Method::Get, url);
+        let outcome = super::exchange(&request);
+        matches!(outcome, Err(Error::UnsupportedScheme { ref scheme }) if scheme == "https")
+            .then_some(())
+            .ok_or(Error::InvalidStatusLine {
+                text: "expected UnsupportedScheme(https) without tls feature".to_owned(),
+            })
+    }
+
+    #[cfg(feature = "tls")]
+    #[test]
+    fn tls_client_config_builds_without_panic() -> Result<(), Error> {
+        // Offline-safe: exercises the rustls config / crypto-provider
+        // install path that `exchange_https` runs before opening a
+        // socket.  If rustls' default-provider expectations ever drift,
+        // this test catches it without touching the network.
+        let url = HttpUrl::parse("https://example.com/")?;
+        (url.scheme() == "https" && url.port() == 443)
+            .then_some(())
+            .ok_or(Error::InvalidStatusLine {
+                text: "https default port should be 443".to_owned(),
+            })?;
+        crate::tls::install_default_crypto_provider();
+        let _config = crate::tls::make_client_config();
+        Ok(())
+    }
+
+    #[cfg(feature = "tls")]
+    #[test]
+    fn unknown_scheme_is_unsupported_under_tls() -> Result<(), Error> {
+        let url = HttpUrl::parse("gopher://example.com/")?;
+        let request = HttpRequest::new(Method::Get, url);
+        let outcome = super::exchange(&request);
+        matches!(outcome, Err(Error::UnsupportedScheme { ref scheme }) if scheme == "gopher")
+            .then_some(())
+            .ok_or(Error::InvalidStatusLine {
+                text: "expected UnsupportedScheme(gopher)".to_owned(),
+            })
+    }
 
     #[test]
     fn parse_minimal_response() -> Result<(), Error> {

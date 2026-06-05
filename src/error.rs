@@ -34,6 +34,12 @@ pub enum Error {
         /// The name string.
         name: String,
     },
+    /// TLS handshake / read / write failure (only produced when the
+    /// `tls` feature is enabled).
+    Tls {
+        /// Human description of the failure.
+        message: String,
+    },
 }
 
 impl From<std::io::Error> for Error {
@@ -53,6 +59,7 @@ impl std::fmt::Display for Error {
             Self::InvalidStatusLine { text } => write!(f, "invalid status line: {text:?}"),
             Self::InvalidHeader { line } => write!(f, "invalid header line: {line:?}"),
             Self::InvalidHeaderName { name } => write!(f, "invalid header name: {name:?}"),
+            Self::Tls { message } => write!(f, "tls error: {message}"),
         }
     }
 }

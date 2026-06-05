@@ -1,13 +1,21 @@
 [package]
 name = "net-cat"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-description = "Minimal hand-rolled HTTP/1.1 client over std::net::TcpStream. Plain HTTP only in v0 (no TLS); used to give web-api-cat's fetch a concrete backend. No external HTTP crate; all parsing and framing are local. No mut beyond the FFI carve-out for TcpStream::read_to_end. Sixth sub-crate of a Servo-replacement webview runtime targeting Tauri."
+description = "Minimal hand-rolled HTTP/1.1 client over std::net::TcpStream.  Plain HTTP in v0; v0.2.0 adds an optional `tls` feature that wires rustls + webpki-roots Mozilla CA bundle so `https://` URLs work via the same `fetch` / `exchange` entry points.  No external HTTP crate; framing and parsing are local.  No `mut` beyond FFI carve-outs (`TcpStream::read_to_end`, rustls `Stream::new(&mut conn, &mut sock)`).  Sixth sub-crate of a Servo-replacement webview runtime targeting Tauri."
 license = "MIT OR Apache-2.0"
 keywords = ["http", "fetch", "client", "minimal", "type-driven"]
 categories = ["network-programming", "web-programming::http-client"]
 
+[features]
+default = []
+# Enable rustls + webpki-roots so `https://` URLs work.  Pulls
+# ring as the crypto provider (pure-Rust, no C toolchain needed).
+tls = ["dep:rustls", "dep:webpki-roots"]
+
 [dependencies]
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"], optional = true }
+webpki-roots = { version = "0.26", optional = true }
 
 [dev-dependencies]
 proptest = "1"
