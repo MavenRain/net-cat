@@ -136,7 +136,7 @@ fn parse_response(raw: &[u8]) -> Result<Response, Error> {
     })?;
     let head = raw.get(..split).unwrap_or(&[]);
     let body_start = split + 4;
-    let body: Vec<u8> = raw.get(body_start..).unwrap_or(&[]).to_vec();
+    let raw_body = raw.get(body_start..).unwrap_or(&[]);
     let head_text = std::str::from_utf8(head).map_err(|_| Error::InvalidStatusLine {
         text: String::from_utf8_lossy(head).into_owned(),
     })?;
@@ -150,7 +150,65 @@ fn parse_response(raw: &[u8]) -> Result<Response, Error> {
             parse_header(line).map(|(name, value)| acc.with(name, value))
         }
     })?;
+    let body = decode_body_if_chunked(&headers, raw_body)?;
     Ok(Response::new(status, reason, headers, body))
+}
+
+fn decode_body_if_chunked(headers: &Headers, raw_body: &[u8]) -> Result<Vec<u8>, Error> {
+    // v0.3 honours `Transfer-Encoding: chunked` so responses that
+    // stream length-prefixed chunks (common over keep-alive HTTP/1.1
+    // and TLS-terminated CDNs) yield the correct decoded body.
+    // Other transfer codings (gzip, deflate) are deferred.
+    headers
+        .get("transfer-encoding")
+        .filter(|value| value.eq_ignore_ascii_case("chunked"))
+        .map_or_else(|| Ok(raw_body.to_vec()), |_| decode_chunked(raw_body))
+}
+
+fn decode_chunked(body: &[u8]) -> Result<Vec<u8>, Error> {
+    decode_chunked_step(body, Vec::new())
+}
+
+fn decode_chunked_step(remaining: &[u8], acc: Vec<u8>) -> Result<Vec<u8>, Error> {
+    let size_end = find_crlf(remaining).ok_or_else(|| Error::InvalidStatusLine {
+        text: "chunked: missing size line".to_owned(),
+    })?;
+    let size_line_bytes = remaining.get(..size_end).unwrap_or(&[]);
+    let size_line = std::str::from_utf8(size_line_bytes).map_err(|_| Error::InvalidStatusLine {
+        text: "chunked: non-utf8 size".to_owned(),
+    })?;
+    let size_str = size_line.split(';').next().unwrap_or("").trim();
+    let size_u64 = u64::from_str_radix(size_str, 16).map_err(|_| Error::InvalidStatusLine {
+        text: format!("chunked: invalid size {size_str:?}"),
+    })?;
+    let size = usize::try_from(size_u64).map_err(|_| Error::InvalidStatusLine {
+        text: "chunked: chunk too large for this platform".to_owned(),
+    })?;
+    match size {
+        0 => Ok(acc),
+        nonzero => {
+            let body_start = size_end + 2;
+            let body_end =
+                body_start
+                    .checked_add(nonzero)
+                    .ok_or_else(|| Error::InvalidStatusLine {
+                        text: "chunked: arithmetic overflow".to_owned(),
+                    })?;
+            let chunk =
+                remaining
+                    .get(body_start..body_end)
+                    .ok_or_else(|| Error::InvalidStatusLine {
+                        text: "chunked: chunk truncated".to_owned(),
+                    })?;
+            let next_remaining = remaining.get(body_end + 2..).unwrap_or(&[]);
+            let extended: Vec<u8> = acc.into_iter().chain(chunk.iter().copied()).collect();
+            decode_chunked_step(next_remaining, extended)
+        }
+    }
+}
+
+fn find_crlf(bytes: &[u8]) -> Option<usize> {
+    bytes.windows(2).position(|window| window == b"\r\n")
 }
 
 fn find_double_crlf(bytes: &[u8]) -> Option<usize> {
@@ -268,6 +326,74 @@ mod tests {
             .then_some(())
             .ok_or(Error::InvalidStatusLine {
                 text: "header round-trip failed".to_owned(),
+            })
+    }
+
+    #[test]
+    fn parse_chunked_body_concatenates_chunks() -> Result<(), Error> {
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+                    5\r\nhello\r\n\
+                    7\r\n, world\r\n\
+                    0\r\n\r\n";
+        let response = parse_response(raw)?;
+        (response.body() == b"hello, world")
+            .then_some(())
+            .ok_or(Error::InvalidStatusLine {
+                text: "chunked body should decode to 'hello, world'".to_owned(),
+            })
+    }
+
+    #[test]
+    fn parse_chunked_empty_terminates_immediately() -> Result<(), Error> {
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+        let response = parse_response(raw)?;
+        response
+            .body()
+            .is_empty()
+            .then_some(())
+            .ok_or(Error::InvalidStatusLine {
+                text: "zero-chunk should yield empty body".to_owned(),
+            })
+    }
+
+    #[test]
+    fn parse_chunked_with_hex_size_handles_large_chunk() -> Result<(), Error> {
+        // 0x10 = 16 bytes, hex-encoded chunk size per RFC 7230 §4.1.
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+                    10\r\naaaaaaaaaaaaaaaa\r\n\
+                    0\r\n\r\n";
+        let response = parse_response(raw)?;
+        (response.body() == b"aaaaaaaaaaaaaaaa")
+            .then_some(())
+            .ok_or(Error::InvalidStatusLine {
+                text: "hex size 10 should decode 16 bytes".to_owned(),
+            })
+    }
+
+    #[test]
+    fn parse_chunked_ignores_chunk_extensions() -> Result<(), Error> {
+        // RFC 7230 §4.1.1 chunk-ext after `;` is parsed-and-ignored.
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+                    5;ext=foo\r\nhello\r\n\
+                    0\r\n\r\n";
+        let response = parse_response(raw)?;
+        (response.body() == b"hello")
+            .then_some(())
+            .ok_or(Error::InvalidStatusLine {
+                text: "chunk extensions should be ignored".to_owned(),
+            })
+    }
+
+    #[test]
+    fn parse_non_chunked_passes_body_through() -> Result<(), Error> {
+        // Sanity: a response without Transfer-Encoding should not
+        // attempt chunked decoding.
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
+        let response = parse_response(raw)?;
+        (response.body() == b"hello")
+            .then_some(())
+            .ok_or(Error::InvalidStatusLine {
+                text: "non-chunked body should round-trip unchanged".to_owned(),
             })
     }
 }

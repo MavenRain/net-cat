@@ -40,6 +40,9 @@ pub enum Error {
         /// Human description of the failure.
         message: String,
     },
+    /// The server's redirect chain exceeded [`crate::fetch::MAX_REDIRECTS`]
+    /// hops.
+    TooManyRedirects,
 }
 
 impl From<std::io::Error> for Error {
@@ -60,6 +63,7 @@ impl std::fmt::Display for Error {
             Self::InvalidHeader { line } => write!(f, "invalid header line: {line:?}"),
             Self::InvalidHeaderName { name } => write!(f, "invalid header name: {name:?}"),
             Self::Tls { message } => write!(f, "tls error: {message}"),
+            Self::TooManyRedirects => write!(f, "exceeded redirect hop cap"),
         }
     }
 }

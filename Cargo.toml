@@ -1,8 +1,8 @@
 [package]
 name = "net-cat"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
-description = "Minimal hand-rolled HTTP/1.1 client over std::net::TcpStream.  Plain HTTP in v0; v0.2.0 adds an optional `tls` feature that wires rustls + webpki-roots Mozilla CA bundle so `https://` URLs work via the same `fetch` / `exchange` entry points.  No external HTTP crate; framing and parsing are local.  No `mut` beyond FFI carve-outs (`TcpStream::read_to_end`, rustls `Stream::new(&mut conn, &mut sock)`).  Sixth sub-crate of a Servo-replacement webview runtime targeting Tauri."
+description = "Minimal hand-rolled HTTP/1.1 client over std::net::TcpStream.  v0.3.0 adds chunked-transfer decoding (`Transfer-Encoding: chunked` responses now yield the correct decoded body) and a redirect follower in `fetch` (RFC 7231 §6.4: 301/302/303 downgrade non-GET/HEAD to GET and drop the body; 307/308 preserve method + body; cross-origin hops strip `Cookie` and `Authorization`; capped at `MAX_REDIRECTS = 10` hops).  Optional `tls` feature still wires rustls + webpki-roots for `https://` URLs.  No external HTTP crate.  Sixth sub-crate of a Servo-replacement webview runtime targeting Tauri."
 license = "MIT OR Apache-2.0"
 keywords = ["http", "fetch", "client", "minimal", "type-driven"]
 categories = ["network-programming", "web-programming::http-client"]

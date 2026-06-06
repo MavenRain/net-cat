@@ -61,4 +61,26 @@ impl Request {
     pub fn with_body(self, body: Vec<u8>) -> Self {
         Self { body, ..self }
     }
+
+    /// Return a copy targeting `url` instead of the current URL.
+    /// Used by `fetch`'s redirect follower.
+    #[must_use]
+    pub fn with_url(self, url: Url) -> Self {
+        Self { url, ..self }
+    }
+
+    /// Return a copy whose method is `method`.  Used by `fetch`'s
+    /// redirect follower to convert 301/302/303 responses to `GET`.
+    #[must_use]
+    pub fn with_method(self, method: Method) -> Self {
+        Self { method, ..self }
+    }
+
+    /// Return a copy whose headers are replaced wholesale.  Used by
+    /// `fetch`'s redirect follower to drop sensitive headers on
+    /// cross-origin hops.
+    #[must_use]
+    pub fn with_headers(self, headers: Headers) -> Self {
+        Self { headers, ..self }
+    }
 }

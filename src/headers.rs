@@ -34,6 +34,19 @@ impl Headers {
             .map(|(_, v)| v.as_str())
     }
 
+    /// Return a copy with every entry whose name matches `name`
+    /// (case-insensitive) removed.  Order of the remaining items
+    /// is preserved.
+    #[must_use]
+    pub fn without(self, name: &str) -> Self {
+        let kept: Vec<(String, String)> = self
+            .items
+            .into_iter()
+            .filter(|(k, _)| !k.eq_ignore_ascii_case(name))
+            .collect();
+        Self { items: kept }
+    }
+
     /// All header pairs in insertion order.
     pub fn iter(&self) -> std::slice::Iter<'_, (String, String)> {
         self.items.iter()
